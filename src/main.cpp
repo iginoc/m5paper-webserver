@@ -54,6 +54,7 @@ void handleSave();
 void handleRoot();
 void handleDisplay();
 void handleClear();
+void handleScreenshot();
 void handleEnableDeepSleep();
 void handleWeather();
 void handleSaveWeather();
@@ -106,8 +107,7 @@ void setup() {
   // Ora che la rotazione è definita, imposta il display e la canvas
   M5.EPD.SetRotation(0); // Sempre Portrait
   M5.EPD.Clear(true);
-  // canvas.createCanvas(540, 960); // Larghezza fissa a 540
-  canvas.createCanvas(M5EPD_PANEL_W, M5EPD_PANEL_H);
+  canvas.createCanvas(M5EPD_PANEL_W, M5EPD_PANEL_H); // 540x960
 
   canvas.setTextSize(3);
   canvas.setTextWrap(true, false);
@@ -235,16 +235,22 @@ void connectToWiFi(void) {
     clockCanvas.setTextSize(3);
     clockCanvas.setTextDatum(TR_DATUM);
 
+    // Mostra sempre la schermata di connessione con IP
+    canvas.fillCanvas(0);
+    canvas.setTextDatum(TL_DATUM);
+    canvas.setTextSize(3);
+    canvas.drawString("Connesso!", 20, 100);
+    canvas.drawString("IP: " + WiFi.localIP().toString(), 20, 140);
+
     // Se il meteo è configurato, mostralo subito
     if (latitude != "" && longitude != "" && openWeatherApiKey != "") {
+        canvas.drawString("Caricamento meteo...", 20, 180);
+        canvas.pushCanvas(0, 0, UPDATE_MODE_GC16);
+        drawClock(UPDATE_MODE_GC16);
+        delay(3000); // Attendi 3 secondi per leggere l'IP
         updateWeather(false);
     } else {
         // Altrimenti mostra la schermata di connessione standard
-        canvas.fillCanvas(0);
-        canvas.setTextDatum(TL_DATUM);
-        canvas.setTextSize(3);
-        canvas.drawString("Connesso!", 20, 100);
-        canvas.drawString("IP: " + WiFi.localIP().toString(), 20, 140);
         canvas.drawString("Configura il meteo via web.", 20, 180);
         canvas.pushCanvas(0, 0, UPDATE_MODE_GC16);
         drawClock(UPDATE_MODE_GC16);
@@ -282,6 +288,7 @@ void startWebServer() {
   server.on("/", HTTP_GET, handleRoot);
   server.on("/display", HTTP_POST, handleDisplay);
   server.on("/clear", HTTP_POST, handleClear);
+  server.on("/screenshot", HTTP_GET, handleScreenshot);
   server.on("/enabledeepsleep", HTTP_POST, handleEnableDeepSleep);
   server.on("/weather", HTTP_POST, handleWeather);
   server.on("/saveweather", HTTP_POST, handleSaveWeather);
@@ -376,6 +383,9 @@ void handleRoot() {
   html += "<form action='/clear' method='POST'>";
   html += "<input type='submit' value='Pulisci Schermo'>";
   html += "</form>";
+  html += "<form action='/screenshot' method='GET' target='_blank'>";
+  html += "<input type='submit' value='Screenshot'>";
+  html += "</form>";
 
   html += "<h2>Risparmio Energetico</h2>";
   html += "<form action='/enabledeepsleep' method='POST'>";
@@ -463,7 +473,8 @@ void handleDisplay() {
     int cursorY = 60;
     if (canvas.height() > canvas.width()) { headerY = 50; cursorY = 100; }
     canvas.setTextDatum(TC_DATUM);
-    canvas.setTextSize(3); // Aumentata la dimensione del font
+    canvas.setFreeFont(font);
+    canvas.setTextSize(1);
     canvas.drawString(headerText, canvas.width() / 2, headerY);
 
     // Scrive il messaggio richiesto
@@ -486,6 +497,69 @@ void handleDisplay() {
   } else {
     server.send(400, "text/plain", "Richiesta non valida");
   }
+}
+
+// Gestisce la creazione e l'invio di uno screenshot in formato BMP
+void handleScreenshot() {
+    int16_t w = canvas.width();
+    int16_t h = canvas.height();
+
+    // La dimensione di una riga BMP deve essere un multiplo di 4 byte
+    uint32_t rowSize = ((w * 4 + 31) / 32) * 4; // 4 bit per pixel
+    uint32_t imageSize = rowSize * h;
+    uint32_t fileSize = 118 + imageSize; // 14 (header) + 40 (info) + 16*4 (palette)
+
+    server.setContentLength(fileSize);
+    server.sendHeader("Content-Disposition", "attachment; filename=\"screenshot.bmp\"");
+    server.send(200, "image/bmp", ""); // Invia prima gli header
+
+    WiFiClient client = server.client();
+
+    // BMP File Header (14 bytes)
+    uint8_t bmpFileHeader[14] = {
+        'B', 'M',
+        (uint8_t)(fileSize), (uint8_t)(fileSize >> 8), (uint8_t)(fileSize >> 16), (uint8_t)(fileSize >> 24),
+        0, 0, 0, 0,
+        118, 0, 0, 0
+    };
+    client.write(bmpFileHeader, 14);
+
+    // BMP Info Header (40 bytes)
+    uint8_t bmpInfoHeader[40] = {
+        40, 0, 0, 0,
+        (uint8_t)(w), (uint8_t)(w >> 8), (uint8_t)(w >> 16), (uint8_t)(w >> 24),
+        (uint8_t)(h), (uint8_t)(h >> 8), (uint8_t)(h >> 16), (uint8_t)(h >> 24),
+        1, 0,
+        4, 0, // 4-bit
+        0, 0, 0, 0, // BI_RGB
+        (uint8_t)(imageSize), (uint8_t)(imageSize >> 8), (uint8_t)(imageSize >> 16), (uint8_t)(imageSize >> 24),
+        0, 0, 0, 0,
+        0, 0, 0, 0,
+        16, 0, 0, 0, // 16 colori usati
+        16, 0, 0, 0  // 16 colori importanti
+    };
+    client.write(bmpInfoHeader, 40);
+
+    // BMP Color Palette (16 colori, 4 bytes ciascuno)
+    for (uint8_t i = 0; i < 16; i++) {
+        uint8_t c = (15 - i) * 17; // INVERTITO: 0=bianco, 15=nero
+        uint8_t color[4] = {c, c, c, 0};
+        client.write(color, 4);
+    }
+
+    // Dati Pixel BMP
+    uint8_t padding[4] = {0, 0, 0, 0};
+    uint32_t paddingSize = rowSize - ((w + 1) / 2);
+    
+    uint8_t* buffer = (uint8_t*)canvas.frameBuffer(1);
+
+    for (int16_t y = h - 1; y >= 0; y--) {
+        uint32_t row_pos = (y * w) / 2;
+        client.write(buffer + row_pos, (w + 1) / 2);
+        if (paddingSize > 0) {
+            client.write(padding, paddingSize);
+        }
+    }
 }
 
 // Gestisce il salvataggio delle impostazioni meteo
@@ -613,9 +687,11 @@ void updateWeather(bool sendResponse) {
     String headerText = "Int: " + String(temp, 1) + "C  " + String(hum, 0) + "%";
     int headerY = 10;
     canvas.setTextDatum(TC_DATUM);
-    canvas.setTextSize(3);
+    canvas.setFreeFont(getFontFromName(currentFontName));
+    canvas.setTextSize(1);
     canvas.drawString(headerText, screenW / 2, headerY);
 
+    canvas.setFreeFont(NULL);
     canvas.setTextDatum(TL_DATUM);
     canvas.setTextSize(3);
     canvas.drawString("Richiesta Meteo...", 20, 80);
@@ -694,14 +770,9 @@ void updateWeather(bool sendResponse) {
           
           // Header con font di default
           canvas.setTextDatum(TC_DATUM);
-          canvas.setFreeFont(NULL);
-          canvas.setTextSize(3);
+          canvas.setFreeFont(getFontFromName(currentFontName));
+          canvas.setTextSize(1);
           canvas.drawString(headerText, screenW / 2, headerY); // Ridisegna header sensori interni
-
-          // Disegna IP in alto a destra (accanto all'orologio)
-          canvas.setTextDatum(TR_DATUM);
-          canvas.setTextSize(2);
-          canvas.drawString(WiFi.localIP().toString(), screenW - 230, 15);
 
           // Disegna Meteo Corrente con il font scelto
           canvas.setFreeFont(getFontFromName(currentFontName));
@@ -904,8 +975,10 @@ void handleClear() {
   int headerY = 10;
   if (canvas.height() > canvas.width()) headerY = 50;
   canvas.setTextDatum(TC_DATUM);
-  canvas.setTextSize(3); // Aumentata la dimensione del font
+  canvas.setFreeFont(getFontFromName(currentFontName));
+  canvas.setTextSize(1);
   canvas.drawString(headerText, canvas.width() / 2, headerY);
+  canvas.setFreeFont(NULL);
   canvas.setTextDatum(TL_DATUM); // Ripristina datum
   canvas.setTextSize(3);         // Ripristina dimensione
 
