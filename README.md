@@ -2,7 +2,7 @@
 
 Questo progetto trasforma un M5Paper in una stazione meteo connessa, completamente configurabile tramite un'interfaccia web. Visualizza le condizioni meteorologiche attuali e le previsioni su un display e-ink a basso consumo, con una modalità di deep sleep per massimizzare la durata della batteria.
 
-![Esempio Schermata Meteo](placeholder.jpg) <!-- Placeholder per un'immagine futura -->
+![Esempio Schermata Meteo](screenshot.bmp)
 
 ## Caratteristiche
 
